@@ -1,0 +1,390 @@
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = "SysAdmin"
+include(":app")
+plugins {
+    id("com.android.application") version "8.5.2" apply false
+    id("org.jetbrains.kotlin.android") version "2.0.20" apply false
+    id("org.jetbrains.kotlin.plugin.compose") version "2.0.20" apply false
+}
+org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
+android.useAndroidX=true
+kotlin.code.style=official
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+
+android {
+    namespace = "com.example.sysadmin"
+    compileSdk = 34
+
+    defaultConfig {
+        applicationId = "com.example.sysadmin"
+        minSdk = 26
+        targetSdk = 34
+        versionCode = 1
+        versionName = "1.0"
+    }
+
+    buildFeatures { compose = true }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = "17" }
+}
+
+dependencies {
+    implementation(platform("androidx.compose:compose-bom:2024.09.03"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.activity:activity-compose:1.9.2")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
+}
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application
+        android:label="SysAdmin"
+        android:theme="@android:style/Theme.Material.NoActionBar">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+    </application>
+</manifest>
+package com.example.sysadmin
+
+import android.content.pm.PackageManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import rikka.shizuku.Shizuku
+
+object Sh {
+    fun binderAlive(): Boolean = try { Shizuku.pingBinder() } catch (e: Throwable) { false }
+
+    fun ready(): Boolean = try {
+        Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+    } catch (e: Throwable) { false }
+
+    suspend fun run(cmd: String): String = withContext(Dispatchers.IO) {
+        try {
+            val m = Shizuku::class.java.getDeclaredMethod(
+                "newProcess",
+                Array<String>::class.java,
+                Array<String>::class.java,
+                String::class.java
+            )
+            m.isAccessible = true
+            val p = m.invoke(null, arrayOf("sh", "-c", "{ $cmd ; } 2>&1"), null, null) as Process
+            val out = p.inputStream.bufferedReader().readText()
+            p.waitFor()
+            out.trim().ifEmpty { "(keine Ausgabe)" }
+        } catch (e: Throwable) {
+            "Fehler: " + (e.cause?.message ?: e.message ?: e.toString())
+        }
+    }
+}
+@file:OptIn(ExperimentalMaterial3Api::class)
+
+package com.example.sysadmin
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+import rikka.shizuku.Shizuku
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme()) {
+                Surface(Modifier.fillMaxSize()) { App() }
+            }
+        }
+    }
+}
+
+@Composable
+fun App() {
+    var tick by remember { mutableIntStateOf(0) }
+    val ready = remember(tick) { Sh.ready() }
+
+    DisposableEffect(Unit) {
+        val b = Shizuku.OnBinderReceivedListener { tick++ }
+        val d = Shizuku.OnBinderDeadListener { tick++ }
+        val r = Shizuku.OnRequestPermissionResultListener { _, _ -> tick++ }
+        Shizuku.addBinderReceivedListenerSticky(b)
+        Shizuku.addBinderDeadListener(d)
+        Shizuku.addRequestPermissionResultListener(r)
+        onDispose {
+            Shizuku.removeBinderReceivedListener(b)
+            Shizuku.removeBinderDeadListener(d)
+            Shizuku.removeRequestPermissionResultListener(r)
+        }
+    }
+
+    Column(Modifier.fillMaxSize().statusBarsPadding().padding(12.dp)) {
+        if (ready) Main() else Setup(tick) { tick++ }
+    }
+}
+
+@Composable
+fun Setup(tick: Int, onRefresh: () -> Unit) {
+    val alive = remember(tick) { Sh.binderAlive() }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("SysAdmin", style = MaterialTheme.typography.headlineMedium)
+        Text(
+            if (!alive) "Shizuku läuft nicht. Öffne die Shizuku-App und starte den Dienst (drahtloses Debugging)."
+            else "Shizuku läuft. Erlaube den Zugriff für diese App."
+        )
+        if (alive) Button(onClick = {
+            try { Shizuku.requestPermission(1) } catch (e: Throwable) { }
+        }) { Text("Zugriff erlauben") }
+        OutlinedButton(onClick = onRefresh) { Text("Status prüfen") }
+    }
+}
+
+@Composable
+fun Main() {
+    var tab by remember { mutableIntStateOf(0) }
+    val titles = listOf("Konsole", "Apps", "Einstellungen")
+    TabRow(selectedTabIndex = tab) {
+        titles.forEachIndexed { i, t ->
+            Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t, fontSize = 13.sp) })
+        }
+    }
+    Spacer(Modifier.height(8.dp))
+    when (tab) {
+        0 -> Console()
+        1 -> Apps()
+        else -> SettingsTab()
+    }
+}
+
+@Composable
+fun OutputBox(text: String, modifier: Modifier = Modifier) {
+    Surface(tonalElevation = 2.dp, modifier = modifier.fillMaxWidth()) {
+        SelectionContainer {
+            Text(
+                text,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.sp,
+                modifier = Modifier.verticalScroll(rememberScrollState()).padding(8.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun Console() {
+    val scope = rememberCoroutineScope()
+    var cmd by remember { mutableStateOf("") }
+    var out by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+            value = cmd, onValueChange = { cmd = it },
+            label = { Text("Shell-Befehl") }, modifier = Modifier.fillMaxWidth()
+        )
+        Button(enabled = !busy && cmd.isNotBlank(), onClick = {
+            busy = true
+            scope.launch {
+                out = "$ $cmd\n" + Sh.run(cmd)
+                busy = false
+            }
+        }) { Text("Ausführen") }
+        OutputBox(out, Modifier.weight(1f))
+    }
+}
+
+@Composable
+fun Apps() {
+    val scope = rememberCoroutineScope()
+    var system by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var pkgs by remember { mutableStateOf(listOf<String>()) }
+    var disabled by remember { mutableStateOf(setOf<String>()) }
+    var selected by remember { mutableStateOf<String?>(null) }
+    var msg by remember { mutableStateOf("") }
+
+    fun parse(s: String) = s.lines().filter { it.startsWith("package:") }
+        .map { it.removePrefix("package:").trim() }
+
+    fun load() {
+        scope.launch {
+            val l = Sh.run("pm list packages " + if (system) "-s" else "-3")
+            val d = Sh.run("pm list packages -d")
+            pkgs = parse(l).sorted()
+            disabled = parse(d).toSet()
+        }
+    }
+
+    LaunchedEffect(system) { load() }
+
+    val actions = listOf<Pair<String, (String) -> String>>(
+        "Stoppen" to { p -> "am force-stop $p" },
+        "Deaktivieren" to { p -> "pm disable-user --user 0 $p" },
+        "Aktivieren" to { p -> "pm enable $p" },
+        "Deinstallieren (für Nutzer 0)" to { p -> "pm uninstall --user 0 $p" },
+        "Daten löschen" to { p -> "pm clear $p" },
+    )
+
+    selected?.let { p ->
+        AlertDialog(
+            onDismissRequest = { selected = null },
+            title = { Text(p, fontSize = 14.sp) },
+            text = {
+                Column {
+                    if (system) Text("Vorsicht: System-Apps können das Gerät instabil machen.", fontSize = 12.sp)
+                    actions.forEach { (label, cmd) ->
+                        TextButton(onClick = {
+                            scope.launch {
+                                msg = label + ": " + Sh.run(cmd(p))
+                                selected = null
+                                load()
+                            }
+                        }) { Text(label) }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { selected = null }) { Text("Abbrechen") } }
+        )
+    }
+
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text("System-Apps", Modifier.weight(1f))
+            Switch(checked = system, onCheckedChange = { system = it })
+        }
+        OutlinedTextField(
+            value = query, onValueChange = { query = it },
+            label = { Text("Suchen") }, modifier = Modifier.fillMaxWidth(), singleLine = true
+        )
+        if (msg.isNotEmpty()) Text(msg, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+        val shown = pkgs.filter { it.contains(query, ignoreCase = true) }
+        LazyColumn(Modifier.weight(1f)) {
+            items(shown, key = { it }) { p ->
+                Row(Modifier.fillMaxWidth().clickable { selected = p }.padding(vertical = 10.dp)) {
+                    Text(p, Modifier.weight(1f), fontSize = 14.sp)
+                    if (p in disabled) Text("aus", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                }
+                HorizontalDivider()
+            }
+        }
+    }
+}
+
+@Composable
+fun SettingsTab() {
+    val scope = rememberCoroutineScope()
+    var ns by remember { mutableStateOf("global") }
+    var key by remember { mutableStateOf("") }
+    var value by remember { mutableStateOf("") }
+    var out by remember { mutableStateOf("") }
+
+    fun exec(c: String) {
+        scope.launch { out = "$ $c\n" + Sh.run(c) }
+    }
+
+    val quick = listOf(
+        "Animationen aus" to "settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0",
+        "Animationen an" to "settings put global window_animation_scale 1; settings put global transition_animation_scale 1; settings put global animator_duration_scale 1",
+        "Dunkelmodus an" to "cmd uimode night yes",
+        "Dunkelmodus aus" to "cmd uimode night no",
+        "Display-Größe und DPI zurücksetzen" to "wm size reset; wm density reset",
+    )
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("system", "secure", "global").forEach {
+                FilterChip(selected = ns == it, onClick = { ns = it }, label = { Text(it) })
+            }
+        }
+        OutlinedTextField(
+            value = key, onValueChange = { key = it },
+            label = { Text("Schlüssel") }, modifier = Modifier.fillMaxWidth(), singleLine = true
+        )
+        OutlinedTextField(
+            value = value, onValueChange = { value = it },
+            label = { Text("Wert") }, modifier = Modifier.fillMaxWidth(), singleLine = true
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(enabled = key.isNotBlank(), onClick = { exec("settings get $ns $key") }) { Text("Lesen") }
+            Button(enabled = key.isNotBlank(), onClick = { exec("settings put $ns $key '$value'") }) { Text("Schreiben") }
+            OutlinedButton(onClick = { exec("settings list $ns") }) { Text("Liste") }
+        }
+        Text("Schnell-Tweaks", style = MaterialTheme.typography.titleSmall)
+        quick.forEach { (label, c) ->
+            OutlinedButton(onClick = { exec(c) }, modifier = Modifier.fillMaxWidth()) { Text(label) }
+        }
+        OutputBox(out, Modifier.height(240.dp))
+    }
+}
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+      - run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SysAdmin-APK
+          path: app/build/outputs/apk/debug/*.apk
